@@ -1,0 +1,72 @@
+# anythingllmnano — AnythingLLM on the Jetson Orin Nano Super, using a
+# standalone GPU-accelerated Ollama for both LLM generation and embeddings.
+# See README.md for setup/usage. Deliberately separate from the openclaw
+# project on this same device — different ports, different volumes, no
+# shared services — so neither project depends on the other.
+
+services:
+
+  # ── Ollama — GPU-accelerated LLM + embedding serving ──────────────────
+  # Same image/GPU-passthrough setup already proven working on this exact
+  # Jetson via the openclaw project — dustynv/ollama is built for Jetson
+  # (CUDA + cuDNN baked in). Requires the host's Docker daemon to already
+  # have GPU access configured (nvidia-container-toolkit) — a one-time,
+  # host-wide step, not per-project; already done on this device.
+  ollama:
+    image: dustynv/ollama:r36.4.0
+    container_name: anythingllmnano-ollama
+    entrypoint: ["ollama", "serve"]
+    restart: "no"
+    runtime: nvidia
+    volumes:
+      - ollama_data:/data/models
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_MODELS=/data/models/ollama/models
+    ports:
+      - "11435:11434"        # host port 11435, not 11434 — openclaw's Ollama already uses 11434
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # ── AnythingLLM — chat UI + RAG, no GPU dependency of its own ─────────
+  # A plain Node.js app that calls out to Ollama over HTTP for every
+  # LLM/embedding call — all GPU acceleration happens in the ollama
+  # service above, not here. Vector storage is LanceDB, embedded directly
+  # in this container (no separate service, not GPU-accelerated — a
+  # CPU-based on-disk index). App data (users/workspaces/chats) is
+  # SQLite, also embedded, also in this container's storage volume.
+  anythingllm:
+    image: mintplexlabs/anythingllm
+    container_name: anythingllmnano
+    restart: "no"
+    cap_add:
+      - SYS_ADMIN               # required for Puppeteer-based document scraping/sandboxing
+    ports:
+      - "3001:3001"
+    environment:
+      - STORAGE_DIR=/app/server/storage
+      - JWT_SECRET=change-me-to-a-long-random-secret-in-production   # CHANGE THIS — openssl rand -hex 32
+      - LLM_PROVIDER=ollama
+      - OLLAMA_BASE_PATH=http://ollama:11434    # service-name resolution within this compose network
+      - OLLAMA_MODEL_PREF=llama3.2:3b-instruct-q4_K_M
+      - OLLAMA_MODEL_TOKEN_LIMIT=4096
+      - EMBEDDING_ENGINE=ollama
+      - EMBEDDING_BASE_PATH=http://ollama:11434
+      - EMBEDDING_MODEL_PREF=nomic-embed-text:latest
+      - EMBEDDING_MODEL_MAX_CHUNK_LENGTH=8192
+      - VECTOR_DB=lancedb
+      - WHISPER_PROVIDER=local
+      - TTS_PROVIDER=native
+      - PASSWORDMINCHAR=8
+    volumes:
+      - anythingllm_storage:/app/server/storage
+    depends_on:
+      - ollama
+
+volumes:
+  ollama_data:
+  anythingllm_storage:

@@ -1,0 +1,8 @@
+# OS/editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+
+# In case a local .env ever gets used instead of inline compose secrets
+.env
+.env.local
